@@ -3,7 +3,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Talking Cards harness</title>
 <style>
-:root, body { --background-primary:#fff; --background-secondary:#f6f6f6; --background-modifier-border:#e3e3e3; --background-modifier-hover:rgba(0,0,0,.05); --background-modifier-active-hover:rgba(124,58,237,.12); --background-modifier-error:#e93147; --text-normal:#222; --text-muted:#5c5c5c; --text-faint:#999; --text-accent:#7c3aed; --text-on-accent:#fff; --text-highlight-bg:rgba(255,208,0,.4); --interactive-accent:#7c3aed; --color-red:#e93147; --color-orange:#ec7500; --color-green:#08b94e; --color-blue:#086ddd; --radius-s:4px; --radius-m:8px; --shadow-s:0 1px 3px rgba(0,0,0,.15); --font-ui-smaller:12px; --font-ui-small:13px; }
+:root, body { --background-primary:#fff; --background-secondary:#f6f6f6; --background-modifier-border:#e3e3e3; --background-modifier-hover:rgba(0,0,0,.05); --background-modifier-active-hover:rgba(124,58,237,.12); --background-modifier-error:#e93147; --text-normal:#222; --text-muted:#5c5c5c; --text-faint:#999; --text-accent:#7c3aed; --text-on-accent:#fff; --text-highlight-bg:rgba(255,208,0,.4); --interactive-accent:#7c3aed; --color-red:#e93147; --color-orange:#ec7500; --color-green:#08b94e; --color-blue:#086ddd; --radius-s:4px; --radius-m:8px; --radius-l:12px; --background-modifier-border-focus:#a88bfa; --font-medium:500; --font-semibold:600; --font-bold:700; --shadow-s:0 1px 3px rgba(0,0,0,.15); --font-ui-smaller:12px; --font-ui-small:13px; }
 body.theme-dark { --background-primary:#1e1e1e; --background-secondary:#262626; --background-modifier-border:#363636; --background-modifier-hover:rgba(255,255,255,.06); --text-normal:#dadada; --text-muted:#b3b3b3; --text-faint:#666; --text-accent:#a882ff; --interactive-accent:#8a5cf5; }
 * { box-sizing: border-box; }
 body { margin:0; font:14px system-ui, sans-serif; background:var(--background-primary); color:var(--text-normal); display:grid; grid-template-columns:44px 1fr; grid-template-rows:auto auto 1fr auto; grid-template-areas:'ribbon commands' 'ribbon tabs' 'ribbon main' 'ribbon status'; height:100vh; }
@@ -11,6 +11,9 @@ button { font:inherit; color:inherit; background:var(--background-secondary); bo
 button.mod-cta { background:var(--interactive-accent); color:var(--text-on-accent); border:none; }
 button.mod-warning { background:var(--background-modifier-error); color:#fff; border:none; }
 button:disabled { opacity:.45; cursor:default; }
+.checkbox-container { width:40px; height:22px; border-radius:11px; background:#ccc; position:relative; cursor:pointer; flex:none; }
+.checkbox-container::after { content:""; position:absolute; top:3px; left:3px; width:16px; height:16px; border-radius:50%; background:#fff; }
+.checkbox-container.is-enabled { background:var(--interactive-accent); } .checkbox-container.is-enabled::after { left:21px; } .checkbox-container input { display:none; }
 .clickable-icon { background:none; border:none; padding:4px 6px; }
 input, select, textarea { font:inherit; color:inherit; background:var(--background-primary); border:1px solid var(--background-modifier-border); border-radius:var(--radius-s); padding:4px 6px; }
 #ribbon { grid-area:ribbon; display:flex; flex-direction:column; gap:6px; padding:6px; border-right:1px solid var(--background-modifier-border); background:var(--background-secondary); }

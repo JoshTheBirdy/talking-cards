@@ -1,0 +1,44 @@
+import { makeApp, reads } from "./obsidian-stub.ts";
+import { CardIndex, deckTree } from "../../src/index.ts";
+import { ReviewStore } from "../../src/store.ts";
+import { DEFAULT_SCHEDULER, buildQueue } from "../../src/scheduler.ts";
+import { parseRules } from "../../src/activity.ts";
+import { snapOf } from "../../src/links.ts";
+import { parseNote, expandBlock, assignTextIds } from "../../src/parser.ts";
+const [, , root, data] = process.argv;
+const { readFileSync } = await import("node:fs");
+const s = { ...DEFAULT_SCHEDULER, newPerDay: 20, reviewsPerDay: 200, burySiblings: true, ...JSON.parse(readFileSync(data, "utf8")) };
+const app = makeApp(root) as any;
+const rec: Record<string, number[]> = {};
+const time = async (l: string, f: () => unknown, n = 5) => { let r: any; const a: number[] = []; for (let i = 0; i < n; i++) { const t = performance.now(); r = await f(); a.push(performance.now() - t); } a.sort((x, y) => x - y); console.log(l.padEnd(58), a[a.length >> 1].toFixed(1).padStart(8), "ms"); return r; };
+const index = new CardIndex(app, () => s) as any;
+const store = new ReviewStore(app, () => s.dataFolder, () => s) as any;
+await time("store.load", () => store.load(), 3);
+const texts = app.vault.getMarkdownFiles().map((f: any) => ({ f, t: readFileSync(root + "/" + f.path, "utf8") }));
+await time("startup: index.build (cold, every note)", () => index.build(), 3);
+console.log("  notes with cards", index.notes.size, "copies", index.copies().length, "file reads/build", reads.n / 3 | 0);
+const blocks = await time("  of which: parseNote on notes with cards", () => texts.filter((x: any) => index.notes.has(x.f.path)).flatMap((x: any) => parseNote(x.t, s)));
+await time("  of which: assignTextIds (hashing)", () => { for (const b of blocks) { b.id = null; } assignTextIds(blocks); });
+await time("  of which: expandBlock", () => blocks.flatMap((b: any) => expandBlock(b, s)));
+const rf = app.vault.getFiles().filter((f: any) => f.name === "study-folders.md").sort((a: any, b: any) => a.path.localeCompare(b.path))[0];
+if (rf) index.setRules(parseRules(readFileSync(root + "/" + rf.path, "utf8")));
+const counts = (c: any) => buildQueue(c, store.states, store.today(), Date.now(), s, s.dayStartHour);
+const inval = () => index.invalidate();
+await time("status bar update, nothing changed (each grade)", () => counts(index.allCards()));
+await time("status bar update after any note edit", () => { inval(); counts(index.allCards()); });
+await time("deckTree (runs twice per dashboard draw)", () => deckTree(index, true));
+const dash = () => {
+  deckTree(index, true); const r = deckTree(index, true); counts(index.allCards());
+  let n = r; const go = "Shared_space/Uni".split("/"); for (const p of go) n = n.children.find((c) => c.name === p) ?? n;
+  counts(index.cardsIn({ kind: "deck", value: n.path })); for (const c of n.children) counts(index.cardsIn({ kind: "deck", value: c.path })); return n.children.length;
+};
+await time("dashboard draw, data only, first time", () => { inval(); dash(); });
+await time("dashboard draw, data only, again", dash);
+await time("edit snapshot: build + stringify", () => { const notes: any = {}; for (const n of index.notes.values()) { const sn = snapOf(n.blocks); notes[n.path] = { ids: sn.map((c) => c.id), cards: sn.filter((c) => store.hasHistory(c.id)) }; } return JSON.stringify(notes); });
+if (index.stats) console.log(index.stats);
+{
+  const slim = [...index.notes.values()].map((n: any) => ({ p: n.path, b: n.blocks }));
+  const j = JSON.stringify(slim); console.log("cache size", (j.length / 1e6).toFixed(1), "MB");
+  await time("cache: JSON.parse", () => JSON.parse(j)); await time("cache: structuredClone (≈ IndexedDB read)", () => structuredClone(slim));
+  const big = [...index.notes.values()].sort((a: any, b: any) => b.blocks.length - a.blocks.length).slice(0, 4).map((n: any) => n.blocks.length); console.log("largest notes (cards):", big.join(", "));
+}

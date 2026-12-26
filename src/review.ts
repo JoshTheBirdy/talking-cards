@@ -40,6 +40,10 @@ export class ReviewView extends ItemView {
     card: SessionCard;
     fromMain: boolean;
     entry: LogEntry | null;
+    /** The suspension a leech got along with its grade; undone with it. */
+    leech?: LogEntry;
+    /** Buried or suspended rather than graded: doesn't count as a card done. */
+    action?: boolean;
     pendingBefore: Map<string, { card: SessionCard; due: number }>;
   }[] = [];
   private done = 0;
@@ -55,10 +59,19 @@ export class ReviewView extends ItemView {
         fn();
         return false;
       });
+    // With a button focused (Tab), Enter and Space press that button instead.
+    const main = (k: string, fn: () => void) =>
+      this.scope.register([], k, (e) => {
+        const f = this.contentEl.ownerDocument.activeElement;
+        if (f?.tagName === "BUTTON" && this.contentEl.contains(f)) return true;
+        e.preventDefault();
+        fn();
+        return false;
+      });
     const primary = () => (this.revealed ? this.grade(3) : this.reveal());
-    key(" ", primary);
-    key("Space", primary);
-    key("Enter", primary);
+    main(" ", primary);
+    main("Space", primary);
+    main("Enter", primary);
     key("a", () => this.setAudioMode(!this.audioMode));
     for (const r of [1, 2, 3, 4] as Rating[]) key(String(r), () => this.revealed && this.grade(r));
     key("u", () => this.undo());
@@ -115,6 +128,7 @@ export class ReviewView extends ItemView {
     // A review tab restored at startup opens before the vault has been scanned.
     if (!index.ready) await new Promise<void>((resolve) => {
       const ref = index.on("changed", () => {
+        if (!index.ready) return; // e.g. the study switches loading first
         index.offref(ref);
         resolve();
       });
@@ -123,6 +137,7 @@ export class ReviewView extends ItemView {
     if (s0.autoReadFront || s0.autoReadBack || this.audioMode) this.plugin.tts.warm();
     const paths = [...new Set(this.scopeCards().map((c) => c.path))];
     await this.plugin.ensureIds(paths);
+    await index.settled();
     const cards = this.scopeCards();
     this.pending.clear();
     this.history = [];
@@ -292,13 +307,19 @@ export class ReviewView extends ItemView {
 
   private counts() {
     let n = 0, l = this.pending.size, r = 0;
-    for (const c of this.main) {
+    const kind = (c: SessionCard) => {
       const st = this.plugin.store.state(c.key);
-      if (isNew(st)) n++;
-      else if (isLearning(st)) l++;
+      return isNew(st) ? "new" : isLearning(st) ? "learn" : "due";
+    };
+    // The card on screen counts too, so the last card reads "1", not "0".
+    const now = this.current ? kind(this.current) : null;
+    for (const c of this.current ? [this.current, ...this.main] : this.main) {
+      const k = kind(c);
+      if (k === "new") n++;
+      else if (k === "learn") l++;
       else r++;
     }
-    return { n, l, r };
+    return { n, l, r, now };
   }
 
   private detachSwipe: (() => void) | null = null;
@@ -306,6 +327,7 @@ export class ReviewView extends ItemView {
   private render() {
     const el = this.contentEl;
     const s = this.plugin.settings;
+    const hadFocus = el.contains(el.ownerDocument.activeElement);
     el.empty();
     this.detachSwipe?.();
     this.detachSwipe = null;
@@ -335,14 +357,11 @@ export class ReviewView extends ItemView {
     setIcon(speak, reading ? "volume-2" : "volume-x");
     speak.onclick = () => this.setReadAloud(!reading);
     el.toggleClass("tc-audio", this.audioMode);
-    const { n, l, r } = this.counts();
-    const cnt = head.createSpan({ cls: "tc-counts" });
-    cnt.createSpan({ cls: "tc-count-new", text: String(n) });
-    cnt.createSpan({ cls: "tc-count-learn", text: String(l) });
-    cnt.createSpan({ cls: "tc-count-due", text: String(r) });
+    const { n, l, r, now: kindNow } = this.counts();
+    const cnt = head.createDiv({ cls: "tc-counts", attr: { role: "img", "aria-label": `${n} new, ${l} learning, ${r} due` } });
+    for (const [k, v] of [["new", n], ["learn", l], ["due", r]] as const) cnt.createSpan({ cls: `tc-count-${k}${kindNow === k ? " is-current" : ""}`, text: String(v) });
     if (s.showProgress) {
-      const left = n + l + r + (this.current ? 1 : 0);
-      const total = this.done + left;
+      const total = this.done + n + l + r;
       el.createDiv({ cls: "tc-progress" }).createDiv({ cls: "tc-progress-fill" }).style.width = `${total ? (this.done / total) * 100 : 100}%`;
     }
 
@@ -351,7 +370,9 @@ export class ReviewView extends ItemView {
 
     const glow = el.createDiv({ cls: "tc-swipe-glow" });
     const hint = el.createDiv({ cls: "tc-swipe-hint" });
-    const card = el.createDiv({ cls: "tc-card" });
+    const card = el.createDiv({ cls: "tc-card", attr: { tabindex: "-1" } });
+    // Redrawing removed whatever had focus; keep keyboard and screen-reader users on the card.
+    if (hadFocus) card.focus({ preventScroll: true });
     if (s.showContext && c.context.length) card.createDiv({ cls: "tc-context", text: c.context.join(" › ") });
     const cloze = c.kind === "cloze";
     const answerOnly = this.revealed && !cloze && !s.keepQuestion;
@@ -384,8 +405,9 @@ export class ReviewView extends ItemView {
       fill.style.animationDuration = `${this.countdownEnd - Date.now()}ms`;
     }
 
-    const gradeable = this.revealed;
-    const swipeOn = s.swipe && gradeable;
+    const swipeOn = s.swipe && this.revealed;
+    // Shown only when the card is too long to fit (see .tc-scrolls): up and down scroll it then.
+    if (swipeOn) el.createDiv({ cls: "tc-scroll-note", text: "Long card: swipe left or right to grade" });
     card.toggleClass("tc-swipeable", swipeOn);
     const tapReveals = !this.revealed && (s.tapToReveal || this.audioMode);
     card.toggleClass("tc-tappable", tapReveals);
@@ -494,7 +516,11 @@ export class ReviewView extends ItemView {
     if (this.plugin.settings.showSpeakers) {
       const btn = wrap.createEl("button", { cls: "clickable-icon tc-say", attr: { "aria-label": "Read aloud (R)" } });
       setIcon(btn, "volume-2");
-      btn.onclick = () => this.say(speak);
+      btn.onclick = (e) => {
+        void this.say(speak);
+        // After a mouse click, Space should reveal or grade again rather than repeat the audio.
+        if (e.detail > 0) btn.blur();
+      };
     }
     return body;
   }
@@ -509,12 +535,29 @@ export class ReviewView extends ItemView {
       box.createEl("p", { cls: "tc-muted", text: `Next one is due in ${formatInterval(wait)}. Keep this open or come back later.` });
       this.waitTimer = window.setTimeout(() => this.next(), Math.max(1000, wait - LEARN_AHEAD_MS));
     } else {
-      box.createEl("h3", { text: this.done ? "Done for now 🎉" : "Nothing to study" });
-      box.createEl("p", { cls: "tc-muted", text: this.done ? `${this.done} card${this.done === 1 ? "" : "s"} this session.` : "No cards are due here." });
-      if (this.history.length) tool(box, "undo-2", "Undo last", () => this.undo());
+      box.createEl("h3", { text: this.done ? "Done for now" : "Nothing to study" });
+      if (this.done) this.renderSummary(box);
+      else box.createEl("p", { cls: "tc-muted", text: "No cards are due here." });
     }
+    if (this.history.length) tool(box, "undo-2", "Undo last", () => this.undo());
     const btn = box.createEl("button", { text: "Back to dashboard" });
     btn.onclick = () => this.plugin.openDashboard(this.leaf);
+  }
+
+  /** How the session went: cards, time and how many were remembered. */
+  private renderSummary(box: HTMLElement) {
+    const graded = this.history.flatMap((h) => (h.entry?.r ? h.entry : []));
+    const tiles = box.createDiv({ cls: "tc-summary" });
+    const tile = (value: string, label: string) => {
+      const t = tiles.createDiv({ cls: "tc-stat" });
+      t.createDiv({ cls: "tc-stat-value", text: value });
+      t.createDiv({ cls: "tc-stat-label", text: label });
+    };
+    tile(String(this.done), this.done === 1 ? "card" : "cards");
+    if (!graded.length) return; // cram: nothing was graded
+    const ms = graded.reduce((n, e) => n + (e.ms ?? 0), 0);
+    tile(ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.round(ms / 60_000)} min`, "studying");
+    tile(`${Math.round((graded.filter((e) => e.r! > 1).length / graded.length) * 100)}%`, "remembered");
   }
 
   private title(): string {
@@ -552,6 +595,7 @@ export class ReviewView extends ItemView {
     this.cancelFlow();
     const pendingBefore = new Map(this.pending);
     let entry: LogEntry | null = null;
+    let leech: LogEntry | undefined;
     if (!this.study.cram) {
       const now = Date.now();
       entry = { t: now, k: c.key, r: rating, ms: Math.min(now - this.shownAt, 300_000) };
@@ -560,15 +604,15 @@ export class ReviewView extends ItemView {
       const s = this.plugin.settings;
       if (rating === 1 && s.leechThreshold > 0 && st.fsrs.lapses === s.leechThreshold) {
         if (s.leechSuspend) {
-          this.plugin.store.add({ t: now + 1, k: c.key, a: "suspend" });
+          this.plugin.store.add((leech = { t: now + 1, k: c.key, a: "suspend" }));
           new Notice("Leech: you've forgotten this card " + st.fsrs.lapses + " times, so it's suspended. Rewrite it, then unsuspend it in Browse.", 8000);
         } else {
           new Notice("Leech: you've forgotten this card " + st.fsrs.lapses + " times. Consider rewriting it (E to edit).", 8000);
         }
       }
-      if (isLearning(st) && +st.fsrs.due <= endOfDay(now, s.dayStartHour)) this.pending.set(c.key, { card: c, due: +st.fsrs.due });
+      if (!leech && isLearning(st) && +st.fsrs.due <= endOfDay(now, s.dayStartHour)) this.pending.set(c.key, { card: c, due: +st.fsrs.due });
     }
-    this.history.push({ card: c, fromMain: this.currentFromMain, entry, pendingBefore });
+    this.history.push({ card: c, fromMain: this.currentFromMain, entry, leech, pendingBefore });
     this.done++;
     this.next();
   }
@@ -576,11 +620,14 @@ export class ReviewView extends ItemView {
   private undo() {
     const last = this.history.pop();
     if (!last) return;
+    this.clearWait();
+    if (last.leech) this.plugin.store.undo(last.leech);
     if (last.entry) this.plugin.store.undo(last.entry);
+    // The card on screen goes back where it came from (undoing restores `pending` as it was).
     if (this.current && this.currentFromMain) this.main.unshift(this.current);
     this.pending = last.pendingBefore;
     this.currentFromMain = last.fromMain;
-    this.done--;
+    if (!last.action) this.done--;
     this.current = last.card;
     this.revealed = false;
     this.shownAt = Date.now();
@@ -591,17 +638,22 @@ export class ReviewView extends ItemView {
   private action(a: "bury" | "suspend", msg: string) {
     const c = this.current;
     if (!c || this.study.cram) return;
-    this.plugin.store.add({ t: Date.now(), k: c.key, a });
+    const entry: LogEntry = { t: Date.now(), k: c.key, a };
+    this.cancelFlow();
+    const pendingBefore = new Map(this.pending);
+    this.plugin.store.add(entry);
+    // In the history like a grade, so Undo takes back a mistaken tap.
+    this.history.push({ card: c, fromMain: this.currentFromMain, entry, action: true, pendingBefore });
     new Notice(msg);
     this.next();
   }
 
   private bury() {
-    this.action("bury", "Buried until tomorrow");
+    this.action("bury", "Buried until tomorrow. Undo brings it back.");
   }
 
   private suspend() {
-    this.action("suspend", "Suspended — unsuspend it from the card browser");
+    this.action("suspend", "Suspended. Undo brings it back, or unsuspend it later in Browse.");
   }
 
   private async edit() {

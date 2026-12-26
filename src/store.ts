@@ -153,13 +153,18 @@ export class ReviewStore extends Events {
     return dedupeEntries([...this.own.values(), ...this.others.values()].flat());
   }
 
-    state(key: string): CardState | undefined {
+  state(key: string): CardState | undefined {
     return this.states.get(key);
   }
 
   /** True if the card (or a card it was edited from) has been reviewed or acted on. */
   hasHistory(blockId: string): boolean {
     return this.historyBlocks.has(this.links.find(blockId));
+  }
+
+  /** Changes only when a card gains its first history or two cards are joined, not on every review. */
+  get historySize(): number {
+    return this.historyBlocks.size + this.links.size;
   }
 
   /** Records that block `to` is block `from` after an edit. False if they were already one card. */

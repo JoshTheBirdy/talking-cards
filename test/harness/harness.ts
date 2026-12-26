@@ -12,6 +12,7 @@ if (params.has("reset")) {
 
 const app = new App();
 app.vault.seed(VAULT);
+if (params.has("big")) app.vault.seed(bigVault());
 const plugin = new (TalkingCards as unknown as new (a: App) => TalkingCards)(app);
 (window as any).app = app;
 // Look like Obsidian's plugin registry, so scripts/phone-checks.mjs can dry-run against the harness.
@@ -19,9 +20,17 @@ const plugin = new (TalkingCards as unknown as new (a: App) => TalkingCards)(app
 if (params.get("vault")) app.vault.getName = () => params.get("vault")!;
 (window as any).plugin = plugin;
 
+/** 2,000 notes, 150 of them with 25,000 cards: a heavy real-life vault. */
+function bigVault() {
+  const out: Record<string, string> = {};
+  for (let n = 0; n < 150; n++) out[`Uni/Year ${1 + (n % 3)}/Module ${n % 12}/Chapter ${n}.md`] = Array.from({ length: 167 }, (_, i) => `What does term ${n}-${i} mean? ;; The definition of term ${i}, in one ordinary sentence`).join("\n");
+  for (let n = 0; n < 1850; n++) out[`Notes/${n % 40}/Note ${n}.md`] = `Some prose about topic ${n}. `.repeat(40);
+  return out;
+}
+
 (async () => {
   await plugin.onload();
-  await new Promise((r) => setTimeout(r, 50));
+  while (!(plugin as any).index.ready) await new Promise((r) => setTimeout(r, 20));
   if (params.has("history")) await seedHistory();
   (window as any).__ready = true;
 })();

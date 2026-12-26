@@ -82,6 +82,7 @@ export class EditTracker {
 
   /** At startup, after the index and store are ready: catches edits made while the plugin wasn't running. */
   async checkSnapshot() {
+    if (!this.plugin.index.ready) return; // no cards known: everything would look removed
     const snap = await this.read();
     if (!snap) return this.scheduleSave();
     const { index, store } = this.plugin;

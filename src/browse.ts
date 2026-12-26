@@ -15,6 +15,9 @@ const DAY = 86400_000;
 
 /** The Browse tab: search, filter and act on cards. Lives as long as the dashboard view. */
 export class CardBrowser {
+  /** Each card's lowercase text, made on the first search. */
+  private searchText = new WeakMap<Row, string>();
+  private searchTimer: number | null = null;
   query = "";
   deck = "";
   filter: Filter = "all";
@@ -34,7 +37,8 @@ export class CardBrowser {
     search.oninput = () => {
       this.query = search.value;
       this.limit = PAGE;
-      this.refresh();
+      if (this.searchTimer) window.clearTimeout(this.searchTimer);
+      this.searchTimer = window.setTimeout(() => this.refresh(), 150);
     };
     const deckSel = controls.createEl("select", { cls: "dropdown" });
     deckSel.createEl("option", { value: "", text: "All decks" });
@@ -75,7 +79,10 @@ export class CardBrowser {
         case "suspended": if (!st?.suspended) return false; break;
         case "leech": if (!isLeech(st, settings.leechThreshold)) return false; break;
       }
-      return !q || `${c.front}\n${c.back}\n${c.path}`.toLowerCase().includes(q);
+      if (!q) return true;
+      let text = this.searchText.get(c);
+      if (text === undefined) this.searchText.set(c, (text = `${c.front}\n${c.back}\n${c.path}`.toLowerCase()));
+      return text.includes(q);
     });
     const val = (c: Row): number | string => {
       const st = store.state(c.key);
@@ -105,7 +112,7 @@ export class CardBrowser {
     this.renderBar(rows);
 
     if (!rows.length) {
-      el.createEl("p", { cls: "tc-muted", text: "No cards match." });
+      el.createEl("p", { cls: "tc-muted", text: this.query || this.filter !== "all" ? "No cards match. Try fewer words or another filter." : "No cards here yet." });
       return;
     }
     const table = el.createEl("table", { cls: "tc-table" });
@@ -128,7 +135,7 @@ export class CardBrowser {
       };
     };
     col("Question", null);
-    col("Answer", null, "tc-col-wide");
+    col("Answer", null, "tc-cell-answer");
     col("Note", "note", "tc-col-wide");
     col("State", null);
     col("Due", "due");
@@ -150,10 +157,10 @@ export class CardBrowser {
         this.renderBar(rows);
       };
       tr.createEl("td", { cls: "tc-cell-text", text: plainText(r.front) });
-      tr.createEl("td", { cls: "tc-cell-text tc-col-wide", text: plainText(r.back) });
+      tr.createEl("td", { cls: "tc-cell-text tc-cell-answer", text: plainText(r.back) });
       tr.createEl("td", { cls: "tc-cell-note tc-col-wide", text: r.path.replace(/\.md$/, "").split("/").pop()! });
       const name = stateName(st);
-      const stateTd = tr.createEl("td");
+      const stateTd = tr.createEl("td", { cls: "tc-cell-state" });
       stateTd.createSpan({ cls: `tc-chip tc-chip-${name.toLowerCase()}`, text: name });
       if (isLeech(st, this.plugin.settings.leechThreshold)) stateTd.createSpan({ cls: "tc-chip tc-chip-leech", text: "Leech" });
       tr.createEl("td", { cls: "tc-col-due", text: st && !isNew(st) && !st.suspended ? relDue(+st.fsrs.due - now) : "—" });

@@ -1,6 +1,6 @@
 import { ItemView, setIcon, type ViewStateResult, type WorkspaceLeaf } from "obsidian";
 import type TalkingCards from "./main.ts";
-import { deckTree, type DeckNode } from "./index.ts";
+import type { DeckNode } from "./index.ts";
 import { streak } from "./scheduler.ts";
 import { CardBrowser } from "./browse.ts";
 import { renderStats } from "./stats-view.ts";
@@ -9,11 +9,13 @@ type Tab = "overview" | "browse" | "stats";
 
 export const DASHBOARD_VIEW = "talking-cards-dashboard";
 
-/** Ribbon button target: today's numbers and the deck tree. Stats/browse tabs arrive with M6. */
+/** Ribbon button target: what's waiting today and the deck browser, plus the Browse and Stats tabs. */
 export class DashboardView extends ItemView {
   /** Folder open in the deck browser ("" = top). */
   private deckPath = "";
   private renderQueued = false;
+  /** Something changed while this tab was in the background: redraw when it's shown. */
+  private stale = false;
   private tab: Tab = "overview";
   private statsDeck = "";
   private statsToken = 0;
@@ -61,14 +63,29 @@ export class DashboardView extends ItemView {
     if (s.autoReadFront || s.autoReadBack || this.app.loadLocalStorage("talking-cards-audio-mode") === true) this.plugin.tts.warm();
     this.registerEvent(this.plugin.index.on("changed", () => this.queueRender()));
     this.registerEvent(this.plugin.store.on("changed", () => this.queueRender()));
+    this.registerEvent(
+      this.plugin.index.on("progress", (...data: unknown[]) => {
+        const [done, total] = data as [number, number];
+        this.progressEl?.setText(`Finding cards… ${done.toLocaleString()} of ${total.toLocaleString()} notes`);
+      }),
+    );
+    const shown = () => {
+      if (this.stale && this.containerEl.isShown()) this.queueRender();
+    };
+    this.registerEvent(this.app.workspace.on("active-leaf-change", shown));
+    this.registerEvent(this.app.workspace.on("layout-change", shown));
     this.render();
   }
+
+  private progressEl: HTMLElement | null = null;
 
   private queueRender() {
     if (this.renderQueued) return;
     this.renderQueued = true;
     window.setTimeout(() => {
       this.renderQueued = false;
+      this.stale = !this.containerEl.isShown();
+      if (this.stale) return;
       // Browsing: redraw the list only, so the search box keeps focus.
       if (this.tab === "browse") this.browser.refresh();
       else this.render();
@@ -79,22 +96,23 @@ export class DashboardView extends ItemView {
     const el = this.contentEl;
     el.empty();
     el.addClass("tc-dashboard");
+    this.progressEl = null;
     if (!this.plugin.index.ready) {
-      el.createEl("p", { text: "Scanning notes for cards…", cls: "tc-muted" });
+      this.progressEl = el.createEl("p", { text: "Finding cards…", cls: "tc-muted tc-finding", attr: { role: "status" } });
       return;
     }
     const tabs = el.createDiv({ cls: "tc-tabs" });
     for (const [t, label] of [["overview", "Overview"], ["browse", "Browse"], ["stats", "Stats"]] as const) {
-      const b = tabs.createEl("button", { cls: `tc-tab${this.tab === t ? " is-active" : ""}`, text: label });
+      const b = tabs.createEl("button", { cls: `tc-tab${this.tab === t ? " is-active" : ""}`, text: label, attr: { "aria-pressed": String(this.tab === t) } });
       b.onclick = () => {
         this.tab = t;
         this.render();
       };
     }
     const body = el.createDiv({ cls: "tc-tab-body" });
-    const decks = this.deckPaths();
-    if (this.tab === "browse") return this.browser.mount(body, decks);
+    if (this.tab === "browse") return this.browser.mount(body, this.deckPaths());
     if (this.tab === "stats") {
+      const decks = this.deckPaths();
       const row = body.createDiv({ cls: "tc-browse-controls" });
       const sel = row.createEl("select", { cls: "dropdown" });
       sel.createEl("option", { value: "", text: "All decks" });
@@ -120,37 +138,47 @@ export class DashboardView extends ItemView {
   private deckPaths(): string[] {
     const out: string[] = [];
     const walk = (n: DeckNode) => n.children.forEach((c) => (out.push(c.path), walk(c)));
-    walk(deckTree(this.plugin.index, this.plugin.settings.dedupe));
+    walk(this.plugin.index.decks());
     return out;
   }
 
   private renderOverview(el: HTMLElement) {
     const { index, store, settings } = this.plugin;
-    const root = deckTree(index, this.plugin.settings.dedupe);
+    const root = index.decks();
     const all = index.allCards();
     const now = Date.now();
     const total = this.plugin.counts(all);
     const today = store.today(now);
 
-    // Today's numbers for the whole vault: only at the top level, so a folder's own list gets the room.
-    const top = el.createDiv();
-    const strip = top.createDiv({ cls: "tc-strip" });
-    stat(strip, "Due", total.due, "tc-count-due");
-    stat(strip, "New", total.new, "tc-count-new");
-    stat(strip, "Studied today", today.newToday + today.reviewsToday);
-    stat(strip, "Day streak", streak(store.entries, now, settings.dayStartHour));
-    stat(strip, "Cards", all.length);
-
     // Switched-off cards aren't studied, but they still exist: the folder list (and its switches)
     // must stay, or there'd be no way to switch anything back on.
     const exists = all.length > 0 || index.cardsIn({ kind: "all", value: "" }, true).length > 0;
-    const label = !all.length && exists ? "Everything is switched off" : total.due + total.new ? "Study all due cards" : "All done for today";
-    const go = top.createEl("button", { cls: "mod-cta tc-study-all", text: label });
-    go.disabled = !(total.due + total.new);
-    go.onclick = () => void this.plugin.study({ kind: "all", value: "" }, this.leaf);
+
+    // Today, for the whole vault: only at the top level, so a folder's own list gets the room.
+    const top = el.createDiv({ cls: "tc-today" });
+    const waiting = total.due + total.new;
+    const main = top.createDiv({ cls: "tc-today-main" });
+    const text = main.createDiv({ cls: "tc-today-text" });
+    if (waiting) {
+      const line = text.createDiv({ cls: "tc-today-count" });
+      line.createSpan({ cls: "tc-today-number", text: waiting.toLocaleString() });
+      line.createSpan({ text: ` card${waiting === 1 ? "" : "s"} to study` });
+    } else {
+      text.createDiv({ cls: "tc-today-count", text: !exists ? "No cards yet" : !all.length ? "Everything is switched off" : "All done for today" });
+    }
+    const days = streak(store.entries, now, settings.dayStartHour);
+    const studied = today.newToday + today.reviewsToday;
+    const facts = [`${studied.toLocaleString()} studied today`, days ? `${days}-day streak` : "", `${all.length.toLocaleString()} ${index.studyRules.size ? "active " : ""}card${all.length === 1 ? "" : "s"}`];
+    if (exists) text.createDiv({ cls: "tc-today-facts", text: facts.filter(Boolean).join(" · ") });
+    if (waiting) {
+      const go = main.createEl("button", { cls: "mod-cta tc-study-all", text: "Study" });
+      go.setAttr("aria-label", `Study all ${waiting} due cards`);
+      go.onclick = () => void this.plugin.study({ kind: "all", value: "" }, this.leaf);
+      mix(top, total);
+    }
 
     if (!exists) {
-      el.createEl("p", { cls: "tc-muted", text: "No cards yet. Write one in any note: Question ;; Answer" });
+      el.createEl("p", { cls: "tc-muted", text: "Write one in any note: Question ;; Answer" });
       return;
     }
     if (!this.renderFolder(el, root, all)) top.remove();
@@ -180,7 +208,7 @@ export class DashboardView extends ItemView {
     const deckCards = (path: string) => index.cardsIn({ kind: "deck", value: path });
 
     const nav = el.createDiv({ cls: "tc-crumbs" });
-    if (trail.length === 1) nav.hide();
+    if (trail.length === 1 || isTop) nav.hide(); // nowhere to go back to
     const skips = (n: DeckNode) => n.children.length === 1 && !this.directNotes(n.path).length;
     // Ancestors only: the open folder's name heads the card below.
     trail.slice(0, -1).forEach((n, i) => {
@@ -192,7 +220,8 @@ export class DashboardView extends ItemView {
     });
 
     // This deck: what's waiting, and one button to study it.
-    if (node !== root) {
+    // At the top, "today" above already says it all; only a switched-off top folder needs its switch.
+    if (node !== root && !(isTop && index.isActive(node.path))) {
       const cards = deckCards(node.path);
       const c = this.plugin.counts(cards);
       const on = index.isActive(node.path);
@@ -207,7 +236,7 @@ export class DashboardView extends ItemView {
     }
 
     if (node.children.length) {
-      el.createDiv({ cls: "tc-section-label", text: node === root ? "Decks" : "Sub-decks" });
+      el.createDiv({ cls: "tc-section-label", text: isTop ? "Decks" : "Sub-decks" });
       const list = el.createDiv({ cls: "tc-list" });
       for (const child of node.children) {
         // Merge single-folder chains into one row: "School / Year 2".
@@ -288,8 +317,16 @@ export class DashboardView extends ItemView {
     setIcon(play, "play");
     play.disabled = !(c.new + c.due);
     play.onclick = (e) => (e.stopPropagation(), study());
-    if (icon === "folder") setIcon(row.createSpan({ cls: "tc-item-chevron" }), "chevron-right");
+    // Folders open; notes start studying. The arrow is what tells them apart.
+    const arrow = row.createSpan({ cls: "tc-item-chevron" });
+    if (icon === "folder") setIcon(arrow, "chevron-right");
     row.onclick = open;
+    body.setAttrs({ role: "button", tabindex: "0", "aria-label": icon === "folder" ? `Open ${name}` : `Study ${name}` });
+    body.addEventListener("keydown", (e) => {
+      if (e.target !== body || (e.key !== "Enter" && e.key !== " ")) return;
+      e.preventDefault();
+      open();
+    });
   }
 }
 
@@ -301,17 +338,22 @@ function counts(el: HTMLElement, c: { new: number; learn: number; due: number },
   if (!active) line.createSpan({ cls: "tc-pill tc-off", text: "Not studied" });
   const part = (n: number, text: string, cls: string) => {
     if (!n) return;
-    line.createSpan({ cls: `tc-pill ${cls}`, text: `${n} ${text}` });
+    line.createSpan({ cls: `tc-pill ${cls}`, text: `${n.toLocaleString()} ${text}` });
   };
   part(c.due - c.learn, "due", "tc-count-due");
   part(c.learn, "learning", "tc-count-learn");
   part(c.new, "new", "tc-count-new");
-  line.createSpan({ cls: "tc-item-total", text: `${total} card${total === 1 ? "" : "s"}` });
+  line.createSpan({ cls: "tc-item-total", text: `${total.toLocaleString()} card${total === 1 ? "" : "s"}` });
 }
 
-function stat(parent: HTMLElement, label: string, value: number, cls = "") {
-  const s = parent.createDiv({ cls: "tc-stat" });
-  s.createDiv({ cls: `tc-stat-value ${cls}`, text: String(value) });
-  s.createDiv({ cls: "tc-stat-label", text: label });
+/** A thin bar of what's waiting (due, learning, new) with its numbers underneath. */
+function mix(el: HTMLElement, c: { new: number; learn: number; due: number }) {
+  const parts = [["due", c.due - c.learn], ["learning", c.learn], ["new", c.new]] as const;
+  const bar = el.createDiv({ cls: "tc-mix", attr: { "aria-hidden": "true" } });
+  const key = el.createDiv({ cls: "tc-mix-key" });
+  for (const [name, n] of parts) {
+    if (!n) continue;
+    bar.createDiv({ cls: `tc-mix-part is-${name}` }).setCssStyles({ flexGrow: String(n) });
+    key.createSpan({ cls: `tc-mix-label is-${name}`, text: `${n.toLocaleString()} ${name}` });
+  }
 }
-

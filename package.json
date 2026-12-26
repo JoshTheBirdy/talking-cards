@@ -1,6 +1,6 @@
 {
   "name": "talking-cards",
-  "version": "0.1.10",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,10 +9,10 @@
     "test": "node --test \"test/**/*.test.ts\""
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
+    "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
-    "obsidian": "^1.14.4",
-    "typescript": "^7.0.2"
+    "obsidian": "^1.16.0",
+    "typescript": "^7.1.2"
   },
   "dependencies": {
     "onnxruntime-web": "^1.22.0",

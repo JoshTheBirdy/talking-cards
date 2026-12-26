@@ -29,6 +29,10 @@ and mobile, with no other plugins needed.
 | Highlight cloze (off by default) | `The ==mitochondria== makes ATP` | one card per highlight |
 | Image occlusion | right-click an image → **Add image occlusion**, then draw boxes | one card per box |
 
+Items inside a `>>>` list can be cards too (`- Term ;; Definition`, `- a {{gap}}`): you get the list card and one for each such item.
+
+Reading view shows clozes as plain text, without the `{{c1::…}}` markers.
+
 **Images** work anywhere in a card (`What is this? ;; ![[heart.png]]`); a ⤢ button opens them full screen.
 
 **Image occlusion:** put the cursor on a line with an image embed and run *Add image occlusion* (or right-click → Add image occlusion). Drag boxes over the parts to hide and type what's under each. Choose whether a card covers only the asked part or every part. The boxes are saved in the note as a small ```` ```occlusion ```` block under the image — plain text, synced like everything else — and the note shows the image with its boxes and an **Edit boxes** button.

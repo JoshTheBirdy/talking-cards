@@ -28,8 +28,10 @@ P.toggle = function (this: HTMLElement, show: boolean) { this.style.display = sh
 P.setCssStyles = function (this: HTMLElement, st: Record<string, string>) { Object.assign(this.style, st); };
 P.setCssProps = function (this: HTMLElement, props: Record<string, string>) { for (const k in props) this.style.setProperty(k, props[k]); };
 P.hide = function (this: HTMLElement) { this.style.display = "none"; };
+P.setAttr = function (this: HTMLElement, k: string, v: string) { this.setAttribute(k, v); };
+P.setAttrs = function (this: HTMLElement, a: Record<string, string>) { for (const k in a) this.setAttribute(k, a[k]); };
 P.show = function (this: HTMLElement) { this.style.display = ""; };
-P.isShown = function (this: HTMLElement) { return this.style.display !== "none"; };
+P.isShown = function (this: HTMLElement) { return this.isConnected && this.offsetParent !== null; };
 
 // ---------- basics ----------
 export const Platform = {
@@ -47,8 +49,16 @@ const ICONS: Record<string, string> = {
   "arrow-left": "←", "undo-2": "↶", pencil: "✎", clock: "⏱", pause: "⏸", play: "▶", "volume-2": "🔊", headphones: "🎧",
   "chevron-down": "▾", "chevron-right": "▸", layers: "🗂", "trash-2": "🗑", "rotate-ccw": "↺", x: "✕",
 };
+/** Simple outlines in the shape of the Lucide icons Obsidian ships. */
+const SVG: Record<string, string[]> = {
+  folder: ["M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"], "file-text": ["M6 2h8l5 5v15H6z", "M9 13h6", "M9 17h6"], play: ["M6 4l14 8-14 8z"], "chevron-right": ["M9 6l6 6-6 6"],
+  "arrow-left": ["M19 12H5", "M12 19l-7-7 7-7"], headphones: ["M3 18v-6a9 9 0 0 1 18 0v6", "M3 14h4v6H3z", "M17 14h4v6h-4z"], "volume-2": ["M11 5L6 9H2v6h4l5 4z", "M16 9a4 4 0 0 1 0 6", "M19 6a8 8 0 0 1 0 12"], "volume-x": ["M11 5L6 9H2v6h4l5 4z", "M16 9l6 6", "M22 9l-6 6"],
+  "undo-2": ["M9 14L4 9l5-5", "M4 9h10a6 6 0 0 1 0 12h-3"], pencil: ["M17 3l4 4L8 20l-5 1 1-5z"], clock: ["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18", "M12 7v5l3 2"], pause: ["M7 4h3v16H7z", "M14 4h3v16h-3z"],
+};
 export function setIcon(el: HTMLElement, name: string) {
-  el.textContent = ICONS[name] ?? `[${name}]`;
+  const d = SVG[name];
+  if (d) el.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d.map((p) => `<path d="${p}"/>`).join("")}</svg>`;
+  else el.textContent = ICONS[name] ?? `[${name}]`;
 }
 
 /** requestUrl via fetch (the real one uses native HTTP and skips CORS). */
@@ -142,7 +152,11 @@ class Vault extends Events {
   folders = new Set<string>();
   constructor(private app: App) { super(); }
   seed(files: Record<string, string>) {
-    for (const [p, t] of Object.entries(files)) this.files.set(p, { file: new TFile(p), text: t });
+    for (const [p, t] of Object.entries(files)) {
+      const file = new TFile(p);
+      file.stat = { mtime: 1, ctime: 1, size: t.length }; // the same on every load, like a real unchanged file
+      this.files.set(p, { file, text: t });
+    }
   }
   getName() { return "test-vault"; }
   getFiles() { return [...this.files.values()].map((f) => f.file); }
@@ -150,7 +164,8 @@ class Vault extends Events {
   getAbstractFileByPath(p: string) { return this.files.get(p)?.file ?? (this.folders.has(p) || [...this.files.keys()].some((k) => k.startsWith(p + "/")) ? new TFolder(p) : null); }
   getResourcePath(f: TFile) { return `../../test-vault/${encodeURI(f.path)}`; }
   async read(f: TFile) { return this.files.get(f.path)!.text; }
-  async cachedRead(f: TFile) { return this.files.get(f.path)!.text; }
+  reads = 0;
+  async cachedRead(f: TFile) { this.reads++; return this.files.get(f.path)!.text; }
   private write(f: TFile, text: string) {
     this.files.get(f.path)!.text = text;
     f.stat.mtime = Date.now();
@@ -240,6 +255,7 @@ class Workspace extends Events {
       x.containerEl.style.display = x === l ? "" : "none";
       x.tabEl.classList.toggle("is-active", x === l);
     }
+    this.trigger("active-leaf-change", l);
   }
   getActiveFile() { return this.activeFile; }
   onLayoutReady(fn: () => void) { setTimeout(fn, 0); }
@@ -308,7 +324,8 @@ export class ItemView extends Component {
 export type ViewStateResult = { history: boolean };
 
 export class Plugin extends Component {
-  manifest = { id: "talking-cards", dir: ".obsidian/plugins/talking-cards" };
+  registerMarkdownPostProcessor(fn: (el: HTMLElement, ctx: unknown) => void) { (window as any).__postProcess = fn; }
+  manifest = { id: "talking-cards", version: "harness", dir: ".obsidian/plugins/talking-cards" };
   constructor(public app: App) { super(); }
   async loadData() { const v = localStorage.getItem("plugin-data"); return v ? JSON.parse(v) : null; }
   async saveData(d: unknown) { localStorage.setItem("plugin-data", JSON.stringify(d)); }

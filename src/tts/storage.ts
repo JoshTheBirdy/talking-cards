@@ -74,12 +74,5 @@ export async function sha256(buf: ArrayBuffer): Promise<string> {
   return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** 64-bit FNV-1a, hex. For audio cache keys, not security. */
-export function hashKey(s: string): string {
-  let h = 0xcbf29ce484222325n;
-  for (let i = 0; i < s.length; i++) {
-    h ^= BigInt(s.charCodeAt(i));
-    h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
-  }
-  return h.toString(16).padStart(16, "0");
-}
+/** For audio cache keys, not security. */
+export { fnv64 as hashKey } from "../parser.ts";

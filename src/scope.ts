@@ -18,7 +18,7 @@ export interface CardCopy {
   deck: string;
 }
 
-export function inScope(c: CardCopy, scope: Scope): boolean {
+export function inScope(c: Pick<CardCopy, "path" | "deck">, scope: Scope): boolean {
   if (scope.kind === "all") return true;
   if (scope.kind === "note") return c.path === scope.value;
   return c.deck === scope.value || c.deck.startsWith(scope.value + "/");
@@ -31,7 +31,13 @@ export function inScope(c: CardCopy, scope: Scope): boolean {
  */
 export function dedupeCopies<T extends CardCopy>(copies: T[], prefer: string): T[] {
   const want = prefer.trim().toLowerCase();
-  const preferred = (c: T) => !!want && c.path.split("/").pop()!.toLowerCase().includes(want);
+  const byNote = new Map<string, boolean>();
+  const preferred = (c: T) => {
+    if (!want) return false;
+    let is = byNote.get(c.path);
+    if (is === undefined) byNote.set(c.path, (is = c.path.split("/").pop()!.toLowerCase().includes(want)));
+    return is;
+  };
   const kept = new Map<string, number>(); // key → index in out
   const out: T[] = [];
   for (const c of copies) {

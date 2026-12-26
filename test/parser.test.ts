@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseNote, parseCards, addMissingIds, splitOnColons } from "../src/parser.ts";
+import { parseNote, parseCards, addMissingIds, assignTextIds, expandBlock, splitOnColons } from "../src/parser.ts";
 
 const md = (s: TemplateStringsArray) => s[0].replace(/^\n/, "");
 
@@ -186,4 +186,46 @@ test("text IDs: stable, shared by identical cards, rewritten only when IDs are t
   assert.match(a[0].id!, /^h[0-9a-f]{12}$/);
   const written = addMissingIds("Q ;; A", a.slice(0, 1), new Set())!;
   assert.match(written, /^Q ;; A \^tc-[a-z0-9]{6}$/);
+});
+
+const NESTED = `Test card >>>
+- Tested ;; a new card
+- Neither {{this}} appears
+- plain item
+- Both ::: ways`;
+
+test("items of a list answer that are cards become cards too (issue 1)", () => {
+  const blocks = parseNote(NESTED);
+  assert.deepEqual(blocks.map((b) => b.kind), ["list", "basic", "cloze", "bidi"]);
+  assert.deepEqual(blocks[1].context, ["Test card"]);
+  assert.equal(blocks[1].answer, "a new card");
+  // The list card keeps its raw answer (its ID depends on it) and shows it without markers.
+  assert.equal(blocks[0].answer, NESTED.split("\n").slice(1).join("\n"));
+  assert.equal(expandBlock(blocks[0])[0].back, "- Tested: a new card\n- Neither this appears\n- plain item\n- Both: ways");
+});
+
+test("nested list answers, and the line after a list, keep the right context", () => {
+  const b = parseNote("- Outer >>>\n    - Inner >>>\n        - x ;; y\n    - z\n- After ;; list");
+  assert.deepEqual(b.map((x) => [x.kind, x.question, !!x.nested, x.context]), [
+    ["list", "Outer", false, []],
+    ["list", "Inner", true, ["Outer"]],
+    ["basic", "x", true, ["Outer", "Inner"]],
+    ["basic", "After", false, []],
+  ]);
+});
+
+test("with written IDs, the list owns the ID on its last line and nested cards never write one", () => {
+  const text = "List >>>\n- a ;; b\n- c ;; d ^tc-abc123";
+  const blocks = parseNote(text);
+  assert.equal(blocks[0].id, "abc123");
+  assert.deepEqual(blocks.slice(1).map((b) => b.id), [null, null]);
+  assignTextIds(blocks, ["occlusion"]);
+  assert.ok(blocks.slice(1).every((b) => b.textId && b.id));
+  assert.equal(addMissingIds(text, blocks, new Set(["abc123"])), null);
+  assert.equal(expandBlock(blocks[0])[0].back, "- a: b\n- c: d");
+});
+
+test("a plain `Question >>>` line is context for its own list only", () => {
+  const b = parseNote("Capitals >>>\n- Paris\n- Rome ;; Italy\n\n- Unrelated ;; card\n\n- Other :: x");
+  assert.deepEqual(b.map((x) => [x.question, x.context]), [["Capitals", []], ["Rome", ["Capitals"]], ["Unrelated", []], ["Other", []]]);
 });

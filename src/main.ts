@@ -1,9 +1,11 @@
 import { Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, normalizePath, type App, type WorkspaceLeaf } from "obsidian";
 import { CardIndex, type IndexSettings } from "./index.ts";
+import { IndexCache } from "./index-cache.ts";
 import { DashboardView, DASHBOARD_VIEW } from "./dashboard.ts";
 import { ReviewView, REVIEW_VIEW, type StudyScope } from "./review.ts";
 import { ReviewStore } from "./store.ts";
 import { EditTracker } from "./edit-tracker.ts";
+import { registerReadingView } from "./reading-view.ts";
 import { registerOcclusion } from "./occlusion-view.ts";
 import { StudyFolders } from "./study-folders.ts";
 import { parseNote, addMissingIds, type CardBlock } from "./parser.ts";
@@ -117,15 +119,19 @@ export default class TalkingCards extends Plugin {
   edits!: EditTracker;
   studyFolders!: StudyFolders;
   tts!: Tts;
-  private statusEl!: HTMLElement;
+  private indexCache!: IndexCache;
+  private statusEl: HTMLElement | null = null;
+  private statusTimer: number | null = null;
 
   async onload() {
     const saved = (await this.loadData()) as Partial<Settings> | null;
     this.settings = { ...DEFAULTS, ...saved };
     // A device that never chose a data folder (a fresh install) joins the one the vault already uses.
     const pickFolder = !saved?.dataFolder;
-    this.index = new CardIndex(this.app, () => this.settings);
     this.store = new ReviewStore(this.app, () => this.settings.dataFolder, () => this.settings);
+    // The device ID is unique per vault and device, so vaults never share saved cards.
+    this.indexCache = new IndexCache(`talking-cards-index-${this.store.deviceId}`);
+    this.index = new CardIndex(this.app, () => this.settings, this.indexCache, this.manifest.version);
     this.edits = new EditTracker(this);
     this.studyFolders = new StudyFolders(this);
     this.tts = new Tts(this.app);
@@ -174,13 +180,17 @@ export default class TalkingCards extends Plugin {
     });
 
     registerOcclusion(this);
+    registerReadingView(this);
 
-    this.statusEl = this.addStatusBarItem();
-    this.statusEl.addClass("mod-clickable");
-    this.statusEl.onclick = () => this.openDashboard();
-    this.registerEvent(this.index.on("changed", () => this.updateStatus()));
-    this.registerEvent(this.store.on("changed", () => this.updateStatus()));
-    this.registerInterval(window.setInterval(() => this.updateStatus(), 60_000));
+    // Obsidian mobile has no status bar: don't count every card there for nothing.
+    if (!Platform.isMobile) {
+      this.statusEl = this.addStatusBarItem();
+      this.statusEl.addClass("mod-clickable");
+      this.statusEl.onclick = () => this.openDashboard();
+      this.registerEvent(this.index.on("changed", () => this.queueStatus()));
+      this.registerEvent(this.store.on("changed", () => this.queueStatus()));
+      this.registerInterval(window.setInterval(() => this.updateStatus(), 60_000));
+    }
 
     this.app.workspace.onLayoutReady(async () => {
       if (pickFolder) {
@@ -192,11 +202,28 @@ export default class TalkingCards extends Plugin {
       }
       await this.store.load();
       await this.studyFolders.load();
+      // Before the scan, so nothing that changes during it is missed.
+      this.registerEvent(this.app.metadataCache.on("changed", (f) => void this.index.update(f)));
+      this.registerEvent(this.app.vault.on("delete", (f) => this.index.remove(f.path)));
+      this.registerEvent(
+        this.app.vault.on("rename", (f, old) => {
+          this.index.remove(old);
+          if (f instanceof TFile) void this.index.update(f);
+          void this.studyFolders.onRenamed(old, f.path);
+        }),
+      );
       await this.index.build();
       await this.edits.checkSnapshot();
       this.registerEvent(this.index.on("edited", (...a: unknown[]) => this.edits.onEdited(...(a as [string, CardBlock[], CardBlock[]]))));
-      this.registerEvent(this.store.on("changed", () => this.edits.scheduleSave()));
-      this.registerEvent(this.app.metadataCache.on("changed", (f) => this.index.update(f)));
+      let history = this.store.historySize;
+      this.registerEvent(
+        this.store.on("changed", () => {
+          // The snapshot lists cards with history; a repeat review changes nothing in it.
+          if (history === this.store.historySize) return;
+          history = this.store.historySize;
+          this.edits.scheduleSave();
+        }),
+      );
       const changed = (f: TFile, deleted = false) => {
         void this.store.onFileChanged(f, deleted);
         this.studyFolders.onFileChanged(f);
@@ -205,15 +232,7 @@ export default class TalkingCards extends Plugin {
       this.registerEvent(this.app.vault.on("create", (f) => f instanceof TFile && changed(f)));
       this.registerEvent(
         this.app.vault.on("delete", (f) => {
-          this.index.remove(f.path);
           if (f instanceof TFile) changed(f, true);
-        }),
-      );
-      this.registerEvent(
-        this.app.vault.on("rename", (f, old) => {
-          this.index.remove(old);
-          if (f instanceof TFile) void this.index.update(f);
-          void this.studyFolders.onRenamed(old, f.path);
         }),
       );
     });
@@ -221,7 +240,10 @@ export default class TalkingCards extends Plugin {
 
   onunload() {
     this.tts.unload();
+    if (this.statusTimer) window.clearTimeout(this.statusTimer);
     void this.store.save().then(() => this.edits.save());
+    void this.index.saveCache().then(() => this.indexCache.close());
+    this.index.dispose();
   }
 
   private noteCommand(checking: boolean, cram: boolean): boolean {
@@ -243,8 +265,14 @@ export default class TalkingCards extends Plugin {
     return { new: q.new.length, learn: q.learning.length, due: q.review.length + q.learning.length };
   }
 
+  /** Counts shortly after the last change, so grading and syncing never wait for it. */
+  private queueStatus() {
+    if (this.statusTimer) window.clearTimeout(this.statusTimer);
+    this.statusTimer = window.setTimeout(() => this.updateStatus(), 500);
+  }
+
   updateStatus() {
-    if (!this.index.ready || !this.store.ready) return;
+    if (!this.statusEl || !this.index.ready || !this.store.ready) return;
     const c = this.counts(this.index.allCards());
     const n = c.due + c.new;
     this.statusEl.setText(n ? `🗂 ${n} to study` : "🗂 all done");
@@ -269,6 +297,7 @@ export default class TalkingCards extends Plugin {
   /** Gives every card in these notes a `^tc-` ID, and re-IDs pasted duplicates. */
   async ensureIds(paths: string[]) {
     if (!this.settings.writeIds) return; // cards are identified by their text; notes stay untouched
+    await this.index.settled(); // a running scan would only queue the updates below
     const owner = new Map<string, string>(); // id → first path that has it
     for (const n of this.index.notes.values()) for (const b of n.blocks) if (b.id && !owner.has(b.id)) owner.set(b.id, n.path);
     const taken = new Set(owner.keys());
@@ -276,8 +305,10 @@ export default class TalkingCards extends Plugin {
     for (const path of paths) {
       const note = this.index.notes.get(path);
       if (!note) continue;
-      const dups = new Set(note.blocks.filter((b) => b.id && owner.get(b.id) !== path).map((b) => b.id!));
-      if (note.blocks.every((b) => b.id) && !dups.size && new Set(note.blocks.map((b) => b.id)).size === note.blocks.length) continue;
+      // Text-derived IDs (occlusions, cards inside list answers) are never written.
+      const own = note.blocks.filter((b) => !b.textId);
+      const dups = new Set(own.filter((b) => b.id && owner.get(b.id) !== path).map((b) => b.id!));
+      if (own.every((b) => b.id) && !dups.size && new Set(own.map((b) => b.id)).size === own.length) continue;
       const file = this.app.vault.getAbstractFileByPath(path);
       if (!(file instanceof TFile)) continue;
       await this.app.vault.process(file, (text) => addMissingIds(text, parseNote(text, this.settings), taken, dups) ?? text);

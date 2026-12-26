@@ -11,6 +11,8 @@ export interface CardBlock {
   id: string | null;
   /** True when `id` was derived from the card's text rather than written in the note. */
   textId?: boolean;
+  /** Inside a list answer. Always identified by its text: an ID written here would sit in the list's answer. */
+  nested?: boolean;
   question: string;
   /** Empty for cloze blocks: the question holds the whole text. */
   answer: string;
@@ -172,8 +174,13 @@ export function parseNote(text: string, opts: ParseOptions = DEFAULT_PARSE_OPTIO
       return;
     }
 
+    /** Last line (index into idx) of the list answer being read; lines up to it can be cards too. */
+    let listEnd = -1;
     for (let k = 0; k < idx.length; k++) {
       const n = idx[k];
+      const nested = k <= listEnd;
+      if (!nested) parents = parents.filter((p) => p.indent >= 0);
+      const add = (b: CardBlock) => out.push(nested ? { ...b, id: null, nested } : b);
       const line = lines[n];
       const list = LIST_RE.exec(line);
       const indent = list ? list[1].replace(/\t/g, "    ").length : -1;
@@ -194,7 +201,7 @@ export function parseNote(text: string, opts: ParseOptions = DEFAULT_PARSE_OPTIO
           const lastN = idx[end];
           const { text: lastText, id: lastId } = splitId(lines[lastN]);
           const items = idx.slice(k + 1, end + 1).map((m) => (m === lastN ? lastText : lines[m]).trim()).filter(Boolean);
-          out.push({
+          add({
             kind: "list",
             id: lastId,
             question: bodyText.trimEnd().replace(/\s*;;$/, "").trim(),
@@ -210,7 +217,7 @@ export function parseNote(text: string, opts: ParseOptions = DEFAULT_PARSE_OPTIO
 
       if (semisOnly) {
         const semi = splitOnSemicolons(bodyText);
-        if (semi) out.push({ kind: "basic", id, question: semi.left.trim(), answer: semi.right.trim(), firstLine: n, lastLine: n, context });
+        if (semi) add({ kind: "basic", id, question: semi.left.trim(), answer: semi.right.trim(), firstLine: n, lastLine: n, context });
         continue;
       }
 
@@ -230,7 +237,7 @@ export function parseNote(text: string, opts: ParseOptions = DEFAULT_PARSE_OPTIO
           const { text: lastText, id: lastId } = splitId(lines[lastN]);
           const items = idx.slice(k + 1, end + 1).map((m) => (m === lastN ? lastText : lines[m]));
           const minIndent = Math.min(...items.map((s) => s.length - s.trimStart().length));
-          out.push({
+          add({
             kind: "list",
             id: lastId,
             question: bodyText.trimEnd().slice(0, -LIST_ANSWER_MARK.length).trim(),
@@ -239,15 +246,16 @@ export function parseNote(text: string, opts: ParseOptions = DEFAULT_PARSE_OPTIO
             lastLine: lastN,
             context,
           });
-          if (list) parents.push({ indent, text: bodyText.trimEnd().slice(0, -LIST_ANSWER_MARK.length).trim() });
-          k = end;
+          parents.push({ indent, text: bodyText.trimEnd().slice(0, -LIST_ANSWER_MARK.length).trim() });
+          // Go on line by line: an item that is itself `Term ;; Definition` or a cloze is also a card.
+          listEnd = Math.max(listEnd, end);
           continue;
         }
       }
 
       const split = splitOnSemicolons(bodyText) ?? splitOnColons(bodyText);
       if (split) {
-        out.push({
+        add({
           kind: split.sep === 3 ? "bidi" : "basic",
           id,
           question: split.left.trim(),
@@ -257,10 +265,12 @@ export function parseNote(text: string, opts: ParseOptions = DEFAULT_PARSE_OPTIO
           context,
         });
       } else if (hasCloze(bodyText, opts)) {
-        out.push({ kind: "cloze", id, question: bodyText.trim(), answer: "", firstLine: n, lastLine: n, context });
+        add({ kind: "cloze", id, question: bodyText.trim(), answer: "", firstLine: n, lastLine: n, context });
       }
       if (list) parents.push({ indent, text: (split ? split.left : bodyText).trim() });
     }
+    // A plain `Question >>>` line (no bullet) is only the context of its own list.
+    parents = parents.filter((p) => p.indent >= 0);
   }
 }
 
@@ -333,7 +343,7 @@ export function splitOnColons(s: string): { sep: 2 | 3; left: string; right: str
   return null;
 }
 
-const BRACE_CLOZE_RE = /\{\{(?:c(\d+)::)?(.+?)(?:::(.+?))?\}\}/g;
+export const BRACE_CLOZE_RE = /\{\{(?:c(\d+)::)?(.+?)(?:::(.+?))?\}\}/g;
 const HIGHLIGHT_CLOZE_RE = /==([^=]+?)==/g;
 
 function hasCloze(s: string, opts: ParseOptions): boolean {
@@ -379,14 +389,31 @@ function findClozes(s: string, opts: ParseOptions): ClozeSpan[] {
 const GAP = (hint: string | null) => `<span class="tc-cloze-gap">[${hint ?? "…"}]</span>`;
 const REVEAL = (answer: string) => `<span class="tc-cloze-answer">${answer}</span>`;
 
+/** A list answer's line as shown: an item that is itself a card reads normally, without its markers. */
+function plainItem(line: string, opts: ParseOptions): string {
+  const text = stripId(line);
+  const split = splitOnSemicolons(text) ?? splitOnColons(text);
+  if (split) return `${split.left.trimEnd()}: ${split.right.trim()}`;
+  if (text.trimEnd().endsWith(LIST_ANSWER_MARK)) return text.trimEnd().slice(0, -LIST_ANSWER_MARK.length).trimEnd();
+  if (!hasCloze(text, opts)) return text;
+  let out = "";
+  let pos = 0;
+  for (const sp of findClozes(text, opts)) {
+    out += text.slice(pos, sp.start) + sp.answer;
+    pos = sp.end;
+  }
+  return out + text.slice(pos);
+}
+
 /** Turns a block into the cards you actually review. */
 export function expandBlock(b: CardBlock, opts: ParseOptions = DEFAULT_PARSE_OPTIONS): Card[] {
   const id = b.id ?? `~${b.firstLine}`;
   const base = { blockId: id, kind: b.kind, context: b.context };
   switch (b.kind) {
+    case "list":
+      return [{ ...base, key: id, front: b.question, back: b.answer.split("\n").map((l) => plainItem(l, opts)).join("\n") }];
     case "basic":
     case "multi":
-    case "list":
       return [{ ...base, key: id, front: b.question, back: b.answer }];
     case "bidi":
     case "multi-bidi":
@@ -425,14 +452,26 @@ export function expandBlock(b: CardBlock, opts: ParseOptions = DEFAULT_PARSE_OPT
   }
 }
 
-/** 64-bit FNV-1a, hex. Stable across devices and runs. */
+/**
+ * 64-bit FNV-1a, hex. Stable across devices and runs: card IDs depend on it, so its output must
+ * never change. Works in four 16-bit limbs, because BigInt was the slowest part of a vault scan.
+ */
 export function fnv64(s: string): string {
-  let h = 0xcbf29ce484222325n;
+  let a = 0x2325, b = 0x8422, c = 0x9ce4, d = 0xcbf2; // offset basis, lowest limb first
   for (let i = 0; i < s.length; i++) {
-    h ^= BigInt(s.charCodeAt(i));
-    h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+    a ^= s.charCodeAt(i);
+    // × 0x100000001b3 = 2^40 + 0x1b3: multiply by 0x1b3, then add the value shifted 40 bits up.
+    const a0 = a, b0 = b;
+    let t = a * 0x1b3;
+    a = t & 0xffff;
+    t = (t >>> 16) + b * 0x1b3;
+    b = t & 0xffff;
+    t = (t >>> 16) + c * 0x1b3 + ((a0 << 8) & 0xffff);
+    c = t & 0xffff;
+    d = ((t >>> 16) + d * 0x1b3 + (a0 >>> 8) + ((b0 << 8) & 0xffff)) & 0xffff;
   }
-  return h.toString(16).padStart(16, "0");
+  const hex = (n: number) => n.toString(16).padStart(4, "0");
+  return hex(d) + hex(c) + hex(b) + hex(a);
 }
 
 /**
@@ -442,7 +481,7 @@ export function fnv64(s: string): string {
  */
 export function assignTextIds(blocks: CardBlock[], kinds?: BlockKind[]) {
   for (const b of blocks) {
-    if (b.id || (kinds && !kinds.includes(b.kind))) continue;
+    if (b.id || (kinds && !b.nested && !kinds.includes(b.kind))) continue;
     const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
     // An occlusion is named by its image alone: editing boxes mustn't make it a new card set.
     if (b.kind === "occlusion") {
@@ -485,6 +524,7 @@ export function addMissingIds(
   const seen = new Set<string>();
   const todo = blocks.filter((b) => {
     if (b.kind === "occlusion") return false; // always image-derived; a fence line can't carry an ID
+    if (b.nested) return false;
     if (!b.id || b.textId) return true;
     const dup = duplicates.has(b.id) || seen.has(b.id);
     seen.add(b.id);
