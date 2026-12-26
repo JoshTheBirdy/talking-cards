@@ -76,6 +76,7 @@
 .is-mobile .tc-dashboard { padding-bottom: calc(var(--view-bottom-spacing, 0px) + 16px); }
 .is-phone .tc-show { min-height: 48px; }
 .is-phone .tc-card { width: calc(100% - 16px); margin-top: 8px; padding: 16px 12px; }
+.is-phone .tc-context { font-size: var(--font-ui-smaller); }
 
 /* ---------- speech ---------- */
 .tc-side-wrap { display: flex; align-items: flex-start; gap: 8px; }
@@ -247,7 +248,12 @@
 .tc-item-study:disabled { opacity: 0.3; }
 .tc-item-chevron { flex: none; width: 16px; display: inline-flex; color: var(--text-faint); }
 .tc-item-chevron svg { width: 16px; height: 16px; }
-.is-phone .tc-item { gap: 8px; min-height: 56px; }
+/* Narrow and often large text: the button gets its own row, and rows give their width to the name. */
+.is-phone .tc-today-main { flex-direction: column; align-items: stretch; gap: 14px; }
+.is-phone .tc-study-all { width: 100%; }
+.is-phone .tc-item { gap: 6px; min-height: 56px; padding: 8px 4px 8px 12px; }
+.is-phone .tc-item-icon { display: none; }
+.is-phone .tc-item-counts { gap: 0 8px; margin-top: 0; line-height: 1.35; }
 .is-phone .tc-item-study { width: 44px; height: 44px; }
 .tc-item-inner { font-weight: var(--font-normal); color: var(--text-muted); font-size: 0.9em; }
 .tc-read-toggle.is-active { color: var(--interactive-accent); }

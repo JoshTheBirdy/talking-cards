@@ -19,7 +19,7 @@ const expr = `(async () => {
   return { vault: app.vault.getName(), restricted: !app.plugins.isEnabled(), loaded: !!app.plugins.plugins["talking-cards"] };
 })()`;
 const pages = await (await fetch("http://127.0.0.1:9333/json")).json();
-const ws = new WebSocket(pages.find((p) => p.type === "page").webSocketDebuggerUrl);
+const ws = new WebSocket(pages.find((p) => p.type === "page" && p.url.startsWith("http://localhost")).webSocketDebuggerUrl);
 ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: expr, awaitPromise: true, returnByValue: true } }));
 ws.onmessage = (m) => {
   const d = JSON.parse(m.data);

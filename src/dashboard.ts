@@ -335,7 +335,12 @@ type IndexedCards = { key: string; blockId: string; deck: string; path: string }
 /** "12 due · 20 new · 3 learning · 345 cards", leaving out zeros. */
 function counts(el: HTMLElement, c: { new: number; learn: number; due: number }, total: number, active = true) {
   const line = el.createDiv({ cls: "tc-item-counts" });
-  if (!active) line.createSpan({ cls: "tc-pill tc-off", text: "Not studied" });
+  const cards = () => line.createSpan({ cls: "tc-item-total", text: `${total.toLocaleString()} card${total === 1 ? "" : "s"}` });
+  // Switched off: nothing here is waiting, so what would be due is only noise.
+  if (!active) {
+    line.createSpan({ cls: "tc-pill tc-off", text: "Not studied" });
+    return void cards();
+  }
   const part = (n: number, text: string, cls: string) => {
     if (!n) return;
     line.createSpan({ cls: `tc-pill ${cls}`, text: `${n.toLocaleString()} ${text}` });
@@ -343,7 +348,7 @@ function counts(el: HTMLElement, c: { new: number; learn: number; due: number },
   part(c.due - c.learn, "due", "tc-count-due");
   part(c.learn, "learning", "tc-count-learn");
   part(c.new, "new", "tc-count-new");
-  line.createSpan({ cls: "tc-item-total", text: `${total.toLocaleString()} card${total === 1 ? "" : "s"}` });
+  cards();
 }
 
 /** A thin bar of what's waiting (due, learning, new) with its numbers underneath. */

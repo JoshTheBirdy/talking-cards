@@ -60,7 +60,7 @@ export class CardIndex extends Events {
   /** Notes read by the last build; the rest came from the cache. */
   lastScan = { notes: 0, read: 0 };
 
-  /** `version`: the plugin's version. With the card settings, it decides whether saved notes still apply. */
+  /** `version`: identifies the parsing code. With the card settings, it decides whether saved notes still apply. */
   constructor(private app: App, private settings: () => IndexSettings, private saved: IndexCache | null = null, private version = "") {
     super();
   }

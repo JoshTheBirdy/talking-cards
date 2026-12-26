@@ -99,7 +99,9 @@ export class ReviewView extends ItemView {
   async setState(state: StudyScope, result: ViewStateResult) {
     this.study = { kind: state.kind ?? "all", value: state.value ?? "", cram: !!state.cram };
     await super.setState(state, result);
-    await this.start();
+    // Not awaited: Obsidian waits for this before it counts as loaded, and the cards are only read after
+    // that. A review tab left open would hold up the whole app until Obsidian gave up waiting (10 s).
+    void this.start();
   }
 
   async onOpen() {

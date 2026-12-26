@@ -3,7 +3,7 @@
 //   node scripts/cdp-eval.mjs 'return app.vault.getName()'
 const expr = process.argv[2];
 const pages = await (await fetch("http://127.0.0.1:9333/json")).json();
-const page = pages.find((p) => p.type === "page");
+const page = pages.find((p) => p.type === "page" && p.url.startsWith("http://localhost"));
 const ws = new WebSocket(page.webSocketDebuggerUrl);
 ws.onopen = () =>
   ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: `(async()=>{${expr}})()`, awaitPromise: true, returnByValue: true } }));

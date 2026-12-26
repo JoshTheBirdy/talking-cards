@@ -14,6 +14,9 @@ import { Tts } from "./tts/tts.ts";
 import { VoiceStoreModal, speedLabel, voiceName } from "./tts/voice-store.ts";
 import { formatBytes } from "./tts/piper-engine.ts";
 
+/** Set by esbuild.config.mjs; absent in the test harness. */
+declare const PARSER_VERSION: string | undefined;
+
 interface SpeechSettings {
   autoReadFront: boolean;
   autoReadBack: boolean;
@@ -131,7 +134,7 @@ export default class TalkingCards extends Plugin {
     this.store = new ReviewStore(this.app, () => this.settings.dataFolder, () => this.settings);
     // The device ID is unique per vault and device, so vaults never share saved cards.
     this.indexCache = new IndexCache(`talking-cards-index-${this.store.deviceId}`);
-    this.index = new CardIndex(this.app, () => this.settings, this.indexCache, this.manifest.version);
+    this.index = new CardIndex(this.app, () => this.settings, this.indexCache, typeof PARSER_VERSION === "string" ? PARSER_VERSION : this.manifest.version);
     this.edits = new EditTracker(this);
     this.studyFolders = new StudyFolders(this);
     this.tts = new Tts(this.app);

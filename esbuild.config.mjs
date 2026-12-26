@@ -1,8 +1,15 @@
 import esbuild from "esbuild";
 import { ortWasm } from "./scripts/ort-wasm-plugin.mjs";
 import { builtinModules } from "node:module";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 const prod = process.argv[2] === "production";
+
+// Changes when the code that finds cards does, so saved cards (src/index-cache.ts) are discarded
+// exactly then, and other updates don't cost users a full rescan.
+const parserHash = createHash("sha256");
+for (const f of ["parser", "occlusion", "index", "index-cache"]) parserHash.update(readFileSync(`src/${f}.ts`));
 
 /**
  * The speech engines' Emscripten glue has a Node.js branch (require("fs") etc.) that never runs in
@@ -53,6 +60,7 @@ const ctx = await esbuild.context({
   minify: prod,
   treeShaking: true,
   outfile: "main.js",
+  define: { PARSER_VERSION: JSON.stringify(parserHash.digest("hex").slice(0, 12)) },
   plugins: [workerSource, ortWasm],
 });
 
